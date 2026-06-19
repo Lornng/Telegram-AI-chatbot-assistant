@@ -6,13 +6,14 @@ import tempfile
 from bot.session import add_file, clear_session, get_files
 from processing.claude_client import process_with_claude
 from processing.document_writer import write_docx
-from processing.excel_handler import excel_to_text, write_column_to_excel
+from processing.excel_handler import csv_to_text, excel_to_text, write_column_to_csv, write_column_to_excel
 from processing.extractor import extract_text
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_EXTENSIONS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xlsm")
+SUPPORTED_EXTENSIONS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xlsm", ".csv")
 EXCEL_EXTENSIONS = (".xls", ".xlsx", ".xlsm")
+CSV_EXTENSIONS = (".csv",)
 
 HELP_TEXT = (
     "Available commands:\n"
@@ -24,6 +25,7 @@ HELP_TEXT = (
     "  PDF    — .pdf\n"
     "  Word   — .doc, .docx\n"
     "  Excel  — .xls, .xlsx, .xlsm\n"
+    "  CSV    — .csv\n"
     "\n"
     "How to use:\n"
     "1. Send one or more files (or a file with a caption).\n"
@@ -31,6 +33,7 @@ HELP_TEXT = (
     "\n"
     "Output:\n"
     "  Excel data tasks → updated .xlsx file\n"
+    "  CSV data tasks   → updated .csv file\n"
     "  Long text → formatted .docx file\n"
     "  Short text → message"
 )
@@ -40,7 +43,7 @@ async def start(update, context):
     await update.message.reply_text(
         "Hi! Send me files and tell me what you need.\n"
         "You can send multiple files before giving me an instruction.\n\n"
-        "Supported: PDF, Word (.doc/.docx), Excel (.xls/.xlsx)\n"
+        "Supported: PDF, Word (.doc/.docx), Excel (.xls/.xlsx), CSV (.csv)\n"
         "Use /help for all commands or /clear to start over."
     )
 
@@ -65,7 +68,7 @@ async def handle_message(update, context):
         if ext not in SUPPORTED_EXTENSIONS:
             await message.reply_text(
                 f"Sorry, {ext or 'that'} files are not supported.\n"
-                "Supported formats: PDF (.pdf), Word (.doc, .docx), Excel (.xls, .xlsx, .xlsm)"
+                "Supported formats: PDF (.pdf), Word (.doc, .docx), Excel (.xls, .xlsx, .xlsm), CSV (.csv)"
             )
             return
         file_path = os.path.join(tempfile.gettempdir(), f"{user_id}_{safe_name}")
@@ -97,18 +100,24 @@ async def handle_message(update, context):
         documents = []
         has_excel = False
         excel_path = None
+        has_csv = False
+        csv_path = None
 
         for f in files:
             if f["name"].lower().endswith(EXCEL_EXTENSIONS):
                 has_excel = True
                 excel_path = f["path"]
                 documents.append({"name": f["name"], "content": excel_to_text(f["path"])})
+            elif f["name"].lower().endswith(CSV_EXTENSIONS):
+                has_csv = True
+                csv_path = f["path"]
+                documents.append({"name": f["name"], "content": csv_to_text(f["path"])})
             else:
                 documents.append({"name": f["name"], "content": extract_text(f["path"])})
 
         result = await process_with_claude(instruction, documents)
 
-        # 5. Route output: Excel update, .docx, or plain text
+        # 5. Route output: Excel update, CSV update, .docx, or plain text
         if has_excel:
             json_data = _try_parse_json(result)
             if json_data:
@@ -119,6 +128,19 @@ async def handle_message(update, context):
                 output_paths.append(out_path)
                 with open(out_path, "rb") as f:
                     await message.reply_document(document=f, filename="output.xlsx")
+                clear_session(context)
+                return
+
+        if has_csv:
+            json_data = _try_parse_json(result)
+            if json_data:
+                col_name = [k for k in json_data[0].keys() if k != "row_index" and k != "note"][0]
+                values = [r.get(col_name) for r in sorted(json_data, key=lambda x: x["row_index"])]
+                out_path = os.path.join(tempfile.gettempdir(), f"{update.effective_user.id}_output.csv")
+                write_column_to_csv(csv_path, out_path, col_name, values)
+                output_paths.append(out_path)
+                with open(out_path, "rb") as f:
+                    await message.reply_document(document=f, filename="output.csv")
                 clear_session(context)
                 return
 
