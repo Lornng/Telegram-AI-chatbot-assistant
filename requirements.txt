@@ -1,0 +1,10 @@
+python-telegram-bot==21.0
+anthropic
+pymupdf
+python-docx
+pandas
+openpyxl
+xlrd>=2.0
+tabulate
+aiohttp
+python-dotenv
